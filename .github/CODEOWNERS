@@ -1,0 +1,12 @@
+# Code owners are automatically requested for review on pull requests.
+# Add teammates or a team (e.g. @your-org/platform-team) to the lines below.
+# Enable "Require review from Code Owners" in the branch protection rule for main.
+
+# Default owner for everything
+*                   @Twolliston-CPG
+
+# Infrastructure code
+*.tf                @Twolliston-CPG
+
+# Pipelines: changes here control what gets deployed or destroyed
+/.github/           @Twolliston-CPG
