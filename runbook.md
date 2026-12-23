@@ -1538,16 +1538,16 @@ What gets removed, and what stays:
 
 #### 7.1 Prepare
 
-Sets your variables, goes to the repo folder, and works out which state file belongs to this repo. Replace the example values first. `BUCKET` must match the bucket named in `main.tf`:
+Sets your variables, goes to the repo folder, and works out which state file belongs to this repo. Replace the two example values first (`OWNER` and `REPO`). `BUCKET` is read from this repo's `main.tf`, so it is always the bucket this repo really uses, on any AWS account:
 
 **Run:**
 
 ```bash
 export OWNER=Twolliston-CPG                          # your GitHub user or org
 export REPO=GitHub-Actions-with-Terraform_modified  # the repo's CURRENT name (also its folder name)
-export BUCKET=terraformdatafilesdec01tw              # state bucket from main.tf
 cd ~/projects/TheoWAF/"$REPO"
 gh repo set-default "$OWNER/$REPO"
+export BUCKET=$(sed -n 's/^[[:space:]]*bucket[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' main.tf | head -1)
 export STATE_KEY=$(sed -n 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' main.tf | head -1)
 export REPO_ID=$(gh api "repos/$OWNER/$REPO" --jq .id)
 for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName,'role-for-repo-')].RoleName" --output text); do
@@ -1555,12 +1555,13 @@ for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName,'role-for-rep
 done
 echo "Repo:      $OWNER/$REPO (ID $REPO_ID)"
 echo "Role:      ${ROLE_NAME:-<none found>}"
+echo "Bucket:    $BUCKET"
 echo "State key: $STATE_KEY"
 ```
 
-**You should see:** all three lines print real values. `Role` is the role whose trust policy names this repo's ID. `State key` should look like `master/<something>/state`.
+**You should see:** all four lines print real values. `Role` is the role whose trust policy names this repo's ID. `Bucket` is the state bucket from `main.tf`, and `State key` should look like `master/<something>/state`.
 
-**If not:** an empty `State key` means `main.tf` has no `key` line in its backend block. Open it and find the key by hand, then `export STATE_KEY=<the value>`. `Role: <none found>` means no role trusts this repo, for example because it was already deleted. In that case skip 7.3.
+**If not:** an empty `Bucket` or `State key` means `main.tf` has no `bucket` or `key` line in its backend block. Open it and find the value by hand, then `export BUCKET=<the value>` or `export STATE_KEY=<the value>`. `Role: <none found>` means no role trusts this repo, for example because it was already deleted. In that case skip 7.3.
 
 **If the repo was renamed (Part 8).** Two things can differ from the repo name, and 7.1 handles both by looking them up instead of guessing:
 
