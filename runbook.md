@@ -20,10 +20,75 @@ The PR plan check always runs, even for docs-only PRs, because `main` requires i
 
 Use this section when you start a **new project**: a new folder with its own GitHub repo and its own AWS role. Do the parts in order. Each part says where to run it and how to check it worked.
 
-What you need first:
-- `git`, `gh` (GitHub CLI, signed in with `gh auth login`), `terraform`, `aws` (AWS CLI) and `python3` installed
-- a GitHub account that will own the new repo, with admin rights
-- an AWS profile that can create IAM roles, IAM OIDC providers and S3 buckets (administrator access is simplest for setup)
+### Before you start: tools and sign-ins (do this once per computer and AWS account)
+
+Do this section even if you think everything is installed. Each check prints a result, so you find a problem here and not halfway through Part 2. **Where:** terminal, except B1, which is the AWS Console.
+
+**A. Install the tools.** You need `git`, `gh` (GitHub CLI), `terraform` (version 1.15 or newer), `aws` (AWS CLI v2) and `python3`. On a Mac with Homebrew:
+
+```bash
+brew install git gh awscli python3
+brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+```
+
+On Linux or Windows, install each from its official download page or your package manager. Then check them:
+
+```bash
+git --version
+gh --version | head -1
+terraform version | head -1
+aws --version
+python3 --version
+```
+
+**You should see:** one version line per tool, and `Terraform v1.15` or higher. If a line says `command not found`, install that tool. If Terraform is older than 1.15, upgrade it, because `main.tf` requires `>= 1.15`.
+
+**B. Sign in to AWS.** The commands in Part 2 need an AWS identity that can create IAM roles, IAM OIDC providers, IAM policies and S3 buckets. The simplest is an IAM user with the **AdministratorAccess** policy. **Do not use the root user's access keys.** On a brand-new account, you only have the root login at first, so create an admin user once:
+
+1. **Where: AWS Console.** Sign in as the root user. Open **IAM**, then **Users**, then **Create user**. Name it (for example `terraform-admin`). On the permissions page choose **Attach policies directly**, tick **AdministratorAccess**, and finish creating the user.
+2. Open the new user, then the **Security credentials** tab, then **Create access key**. Choose **Command Line Interface (CLI)**, tick the confirmation box, and create it. Copy both values (the Access key ID and the Secret access key). You can't see the secret again later.
+3. **Where: terminal.** Give the AWS CLI the keys:
+
+   ```bash
+   aws configure
+   ```
+
+   It asks four questions: the Access key ID, the Secret access key, a default region (for example `us-east-1`) and an output format (press Enter for the default). If your organization uses IAM Identity Center (SSO), run `aws configure sso` and then `aws sso login` instead.
+4. Check who you are signed in as:
+
+   ```bash
+   aws sts get-caller-identity
+   ```
+
+**You should see:** JSON with a 12-digit `Account` and an `Arn` ending in `user/<your user name>` (or an assumed role). **If the Arn ends in `:root`,** stop and use the admin user instead. **If not:** `Unable to locate credentials` means `aws configure` wasn't completed. `InvalidClientTokenId` means the access key was typed wrong, so run `aws configure` again.
+
+**C. Sign in to GitHub.** **Where: terminal.**
+
+```bash
+gh auth login
+gh auth refresh -h github.com -s workflow
+gh auth status
+```
+
+Choose **GitHub.com**, then **HTTPS**, then **Login with a web browser**, and approve in the browser. The second command adds the `workflow` permission. Without it, GitHub rejects a push that contains files under `.github/workflows/`.
+
+**You should see:** `Logged in to github.com account <you>`, and a token scopes line that includes `repo` and `workflow`.
+
+**D. Tell git who you are.** The first commit in Part 4 fails with "Author identity unknown" without this. **Where: terminal.**
+
+```bash
+git config --global user.name
+git config --global user.email
+```
+
+**You should see:** your name on the first line and your email on the second. If either is empty, set it:
+
+```bash
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+**E. A GitHub account that will own the repo,** with admin rights on it. This is your own user, or an organization where you are an owner.
 
 ### Part 0: Set your variables
 
@@ -34,11 +99,21 @@ export OWNER=Twolliston-CPG                       # your GitHub user or org
 export REPO=my-new-terraform-repo                 # name for the new GitHub repo (also the folder name)
 export BUCKET=terraformdatafilesdec01tw           # S3 bucket that holds Terraform state
 export AWS_REGION=us-east-1
+export AWS_DEFAULT_REGION="$AWS_REGION"
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-echo "Account: $ACCOUNT_ID  Repo: $OWNER/$REPO"
+echo "Account: $ACCOUNT_ID  Repo: $OWNER/$REPO  Bucket: $BUCKET  Region: $AWS_REGION"
 ```
 
-Check: the last line prints a 12-digit account number. If `aws` prints an error, fix your AWS sign-in before going on.
+Check: the last line prints a 12-digit account number. If `aws` prints an error, go back to **B** in "Before you start" and fix your AWS sign-in first.
+
+**`BUCKET` must be a name no one else in the world uses.** S3 bucket names are global across all AWS accounts, so the example above belongs to someone else's account and will fail on yours with `BucketAlreadyExists`. On a **new account**, use a name built from your account ID, which is unique to you:
+
+```bash
+export BUCKET=tfstate-$ACCOUNT_ID
+echo "Bucket: $BUCKET"
+```
+
+Do this right after the block above, in the same terminal. On an account that already has a state bucket you want to keep using, set `BUCKET` to that bucket's name instead. Step 2.0 tells you whether it exists.
 
 ### Part 1: Create the project folder, its files and the GitHub repo
 
@@ -735,12 +810,46 @@ Run these in the same terminal, with the variables from Part 0.
 
 | Step | Where | Script does it? |
 |---|---|---|
+| 2.0 Check what already exists | Terminal | Partly (the script checks 2.1 and 2.5 itself) |
 | 2.1 OIDC provider | Terminal | Yes |
 | 2.2 State bucket | Terminal | **No**, do it yourself |
 | 2.3 Subject string | Terminal (asks GitHub) | Yes |
 | 2.4 Trust policy file | Terminal (local file only) | Yes |
 | 2.5 Permissions policy | Terminal | Yes |
 | 2.6 Role and attachments | Terminal | Yes |
+
+**2.0 Check what already exists (do this first).**
+
+**Where:** terminal, talking to AWS. **Script:** not needed. Nothing is created or changed by this step.
+
+Three things in Part 2 are **shared**. You create them once per AWS account, and every later repo reuses them: the GitHub OIDC provider, the state bucket, and the `terraform-pipeline-iam` policy. On your first run they probably don't exist. On a later run they probably do. Don't guess: run this and read the three answers:
+
+```bash
+echo "1. GitHub OIDC provider:"
+if [ -n "$(aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[?ends_with(Arn,'/token.actions.githubusercontent.com')].Arn" --output text)" ]; then
+  echo "   EXISTS  -> skip 2.1"
+else
+  echo "   MISSING -> do 2.1"
+fi
+echo "2. State bucket $BUCKET:"
+if aws s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
+  echo "   EXISTS  -> skip the create commands in 2.2"
+else
+  echo "   MISSING -> do 2.2 (if the create later says BucketAlreadyExists, the name belongs to someone else, so pick another)"
+fi
+echo "3. Policy terraform-pipeline-iam:"
+if aws iam get-policy --policy-arn "arn:aws:iam::${ACCOUNT_ID}:policy/terraform-pipeline-iam" >/dev/null 2>&1; then
+  echo "   EXISTS  -> skip 2.5"
+else
+  echo "   MISSING -> do 2.5"
+fi
+```
+
+**You should see:** each of the three lines ends in `EXISTS` or `MISSING`. For each **MISSING**, do the step it names (2.1, 2.2 or 2.5) when you reach it. For each **EXISTS**, skip it. After you have created anything, run this block again and confirm all three now say `EXISTS` before you go on to 2.3.
+
+**If not:** an `AccessDenied` error means your AWS sign-in can't read IAM or S3, so fix that first (see Part 0). If the bucket line says `MISSING` but the bucket should exist, check that `BUCKET` is spelled right and that you are signed in to the right AWS account.
+
+**Choose your path.** After 2.0 you can either run the script (quick path below) or do 2.1 to 2.6 by hand. **Either way, if the bucket is MISSING you must create it yourself in 2.2, because the script never does.**
 
 **Quick path: use the script.** `scripts/setup-aws-role.sh` does steps 2.1, 2.3, 2.4, 2.5 and 2.6 for you (OIDC provider, shared guardrail policy, role and trust policy, policy attachments), checks the result with the policy simulator, and can save the role ARN as the repo secret. It is safe to run more than once. It does **not** create the state bucket (2.2), the `production` environment, or branch protection. Run it from the project folder (the script was created in 1.5):
 
@@ -752,19 +861,13 @@ scripts/setup-aws-role.sh --owner "$OWNER" --repo "$REPO" --dry-run
 scripts/setup-aws-role.sh --owner "$OWNER" --repo "$REPO" --set-secret
 ```
 
-Check: it ends with `Done` and prints the role ARN, and every line under "Checking permissions" starts with `ok`. If you use the script, still do 2.2 yourself, then skip to Part 3.2. The steps below are the same actions done by hand, so you can see what the script does and fix things when it fails.
+Check: it ends with `Done` and prints the role ARN, and every line under "Checking permissions" starts with `ok`. If you use the script, create the bucket first if 2.0 said it was MISSING (that is step 2.2), then skip to Part 3.2. The script creates the OIDC provider and the `terraform-pipeline-iam` policy for you when they are missing, so you don't need 2.1 or 2.5 on this path. The steps below are the same actions done by hand, so you can see what the script does and fix things when it fails.
 
 **2.1 Create the GitHub OIDC provider (once per AWS account).**
 
 **Where:** terminal, talking to AWS. **Script:** does it for you.
 
-This lets GitHub Actions sign in to AWS without stored keys. First check whether it already exists:
-
-```bash
-aws iam list-open-id-connect-providers
-```
-
-If you see `.../oidc-provider/token.actions.githubusercontent.com`, skip to 2.2. If not, create it:
+This lets GitHub Actions sign in to AWS without stored keys. **Only do this if 2.0 said `MISSING` for the OIDC provider.** If it said `EXISTS`, skip to 2.2. Never make a second one.
 
 ```bash
 aws iam create-open-id-connect-provider \
@@ -772,17 +875,14 @@ aws iam create-open-id-connect-provider \
   --client-id-list sts.amazonaws.com
 ```
 
+**You should see:** a JSON reply with an `OpenIDConnectProviderArn` ending in `/token.actions.githubusercontent.com`.
+**If not:** `EntityAlreadyExists` means it was already there, which is fine. Go on to 2.2.
+
 **2.2 Make sure the state bucket exists.**
 
 **Where:** terminal, talking to AWS. **Script:** does **not** do this, so always do it yourself.
 
-Terraform keeps its state file here. Check:
-
-```bash
-aws s3api head-bucket --bucket "$BUCKET"
-```
-
-No output means the bucket exists and you can reach it. If you get a "Not Found" error, create it (for a region other than `us-east-1`, add `--create-bucket-configuration LocationConstraint=$AWS_REGION`):
+Terraform keeps its state file here. **Only create the bucket if 2.0 said `MISSING` for it.** If it said `EXISTS`, skip to 2.3. To create it (for a region other than `us-east-1`, add `--create-bucket-configuration LocationConstraint=$AWS_REGION`):
 
 ```bash
 aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION"
@@ -790,6 +890,9 @@ aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration St
 aws s3api put-public-access-block --bucket "$BUCKET" \
   --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 ```
+
+**You should see:** `create-bucket` prints a `Location` line, and the other two commands print nothing. Confirm with `aws s3api head-bucket --bucket "$BUCKET"` (no output means it exists and is yours).
+**If not:** `BucketAlreadyExists` means someone else owns that name, because bucket names are global. Pick a different `BUCKET`, set it again, and redo Part 1.2's `main.tf` before the first commit. `BucketAlreadyOwnedByYou` means it exists, which is fine.
 
 Bucket names are global, so pick a unique one. `main.tf` already uses your `BUCKET` variable (Part 1.2 wrote it). If you decide on a different bucket name after that, change `BUCKET` here and also change `bucket` in the `backend "s3"` block of `main.tf`, and commit that before the first push.
 
@@ -862,13 +965,7 @@ Every pipeline role gets two policies:
   - changes to or deletion of the GitHub OIDC provider
   - changes to the `terraform-pipeline-*` policies themselves
 
-First check whether it already exists:
-
-```bash
-aws iam get-policy --policy-arn "arn:aws:iam::${ACCOUNT_ID}:policy/terraform-pipeline-iam" --query Policy.Arn --output text
-```
-
-If it prints the ARN, skip to 2.6. If you get `NoSuchEntity`, create it. This writes the policy to a temporary file, so nothing is added to the repo, and uses your `ACCOUNT_ID`:
+**Only create it if 2.0 said `MISSING` for the policy.** If it said `EXISTS`, skip to 2.6. This writes the policy to a temporary file, so nothing is added to the repo, and uses your `ACCOUNT_ID`:
 
 ```bash
 export POLICY_FILE=$(mktemp)
@@ -978,7 +1075,7 @@ Use this instead of Part 2 when you want to click through the AWS Console yourse
 | 2A.6 Check the role | AWS Console | Nothing new, a check |
 | 2A.7 Hand the ARN to Part 3 | Terminal | Part 3.1 uses it |
 
-**Before you start.** Sign in to the AWS Console with an admin user (the same account your terminal uses). Make a scratch note with these four lines. You fill them in as you go:
+**Before you start.** Run step **2.0** in the terminal first (it only reads), or look in the Console yourself as each step says. Each step below also has a **Check first** line. Then sign in to the AWS Console with an admin user (the same account your terminal uses). Make a scratch note with these four lines. You fill them in as you go:
 
 ```text
 ACCOUNT_ID  = 
@@ -1193,7 +1290,7 @@ git push -u origin main
 
 The push starts the deploy workflow. The plan runs, then the apply **waits for your approval**. For a first test, **approve** it only if you want the resources created. Otherwise open the run (`gh run view --web`) and choose **Reject**.
 
-Check: the plan job succeeds. A red `Configure AWS Credentials` step with `Not authorized to perform sts:AssumeRoleWithWebIdentity` means the trust policy doesn't match this repo. See "Setup troubleshooting" below.
+Check: the plan job succeeds. If `git commit` says `Author identity unknown`, set your name and email (D in "Before you start"). If `git push` is rejected with a message about the `workflow` scope, run `gh auth refresh -h github.com -s workflow` and push again. A red `Configure AWS Credentials` step with `Not authorized to perform sts:AssumeRoleWithWebIdentity` means the trust policy doesn't match this repo. See "Setup troubleshooting" below.
 
 ### Part 5: Protect `main`
 
@@ -1356,7 +1453,7 @@ gh run view "$RUN" --web
 
 ```bash
 gh run watch "$RUN"
-aws ec2 describe-vpcs --region us-east-1 --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
+aws ec2 describe-vpcs --region "$AWS_REGION" --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
 ```
 
 **You should see:** the run finishes with both jobs successful, and the second command prints one VPC id such as `vpc-0abc123...`. The Apply log ends with `Apply complete! Resources: 1 added, 0 changed, 0 destroyed.`
@@ -1387,7 +1484,7 @@ gh run view "$DRUN" --web
 ```bash
 gh run watch "$DRUN"
 gh run view "$DRUN" --log | grep "Destroy complete"
-aws ec2 describe-vpcs --region us-east-1 --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
+aws ec2 describe-vpcs --region "$AWS_REGION" --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
 ```
 
 **You should see:** the run succeeds, `Destroy complete! Resources: 1 destroyed.` is printed, and the last command prints **nothing** (the VPC is gone).
@@ -1441,16 +1538,16 @@ What gets removed, and what stays:
 
 #### 7.1 Prepare
 
-Sets your variables, goes to the repo folder, and works out which state file belongs to this repo. Replace the example values first. `BUCKET` must match the bucket named in `main.tf`:
+Sets your variables, goes to the repo folder, and works out which state file belongs to this repo. Replace the two example values first (`OWNER` and `REPO`). `BUCKET` is read from this repo's `main.tf`, so it is always the bucket this repo really uses, on any AWS account:
 
 **Run:**
 
 ```bash
 export OWNER=Twolliston-CPG                          # your GitHub user or org
 export REPO=GitHub-Actions-with-Terraform_modified  # the repo's CURRENT name (also its folder name)
-export BUCKET=terraformdatafilesdec01tw              # state bucket from main.tf
 cd ~/projects/TheoWAF/"$REPO"
 gh repo set-default "$OWNER/$REPO"
+export BUCKET=$(sed -n 's/^[[:space:]]*bucket[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' main.tf | head -1)
 export STATE_KEY=$(sed -n 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' main.tf | head -1)
 export REPO_ID=$(gh api "repos/$OWNER/$REPO" --jq .id)
 for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName,'role-for-repo-')].RoleName" --output text); do
@@ -1458,12 +1555,13 @@ for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName,'role-for-rep
 done
 echo "Repo:      $OWNER/$REPO (ID $REPO_ID)"
 echo "Role:      ${ROLE_NAME:-<none found>}"
+echo "Bucket:    $BUCKET"
 echo "State key: $STATE_KEY"
 ```
 
-**You should see:** all three lines print real values. `Role` is the role whose trust policy names this repo's ID. `State key` should look like `master/<something>/state`.
+**You should see:** all four lines print real values. `Role` is the role whose trust policy names this repo's ID. `Bucket` is the state bucket from `main.tf`, and `State key` should look like `master/<something>/state`.
 
-**If not:** an empty `State key` means `main.tf` has no `key` line in its backend block. Open it and find the key by hand, then `export STATE_KEY=<the value>`. `Role: <none found>` means no role trusts this repo, for example because it was already deleted. In that case skip 7.3.
+**If not:** an empty `Bucket` or `State key` means `main.tf` has no `bucket` or `key` line in its backend block. Open it and find the value by hand, then `export BUCKET=<the value>` or `export STATE_KEY=<the value>`. `Role: <none found>` means no role trusts this repo, for example because it was already deleted. In that case skip 7.3.
 
 **If the repo was renamed (Part 8).** Two things can differ from the repo name, and 7.1 handles both by looking them up instead of guessing:
 
@@ -1609,7 +1707,7 @@ ls ~/projects/TheoWAF/"$REPO" 2>&1 | head -1
 aws iam get-role --role-name "$ROLE_NAME" 2>&1 | head -1
 aws s3 ls "s3://$BUCKET/$STATE_KEY" 2>&1 | head -1
 gh repo view "$OWNER/$REPO" 2>&1 | head -1
-aws ec2 describe-vpcs --region us-east-1 --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
+aws ec2 describe-vpcs --region "$AWS_REGION" --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
 ```
 
 **You should see:** `NoSuchEntity` for the role, nothing for the state file, `Could not resolve to a Repository` for the repo, and nothing for the VPC list. Adjust the VPC filter to whatever your Terraform created.
