@@ -1432,7 +1432,7 @@ What gets removed, and what stays:
 | Item | Removed? |
 | :--- | :--- |
 | Resources Terraform created (the VPC and anything else) | Yes, by the destroy workflow (7.2) |
-| The repo's IAM role `role-for-repo-<REPO>` | Yes (7.3) |
+| The IAM role that trusts this repo (normally `role-for-repo-<REPO>`, but see the rename note in 7.1) | Yes (7.3) |
 | The repo's state file in the S3 bucket | Yes (7.4) |
 | The GitHub repo, its secrets, environment and run history | Yes (7.6) |
 | The local folder | Yes (7.7) |
@@ -1447,19 +1447,28 @@ Sets your variables, goes to the repo folder, and works out which state file bel
 
 ```bash
 export OWNER=Twolliston-CPG                          # your GitHub user or org
-export REPO=12.24.26_GitHub-Actions-with-Terraform   # the repo to remove (also its folder name)
+export REPO=GitHub-Actions-with-Terraform_modified  # the repo's CURRENT name (also its folder name)
 export BUCKET=terraformdatafilesdec01tw              # state bucket from main.tf
 cd ~/projects/TheoWAF/"$REPO"
 gh repo set-default "$OWNER/$REPO"
 export STATE_KEY=$(sed -n 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' main.tf | head -1)
-echo "Repo:      $OWNER/$REPO"
-echo "Role:      role-for-repo-$REPO"
+export REPO_ID=$(gh api "repos/$OWNER/$REPO" --jq .id)
+for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName,'role-for-repo-')].RoleName" --output text); do
+  aws iam get-role --role-name "$r" --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition.StringLike' --output text | grep -q "@${REPO_ID}:" && export ROLE_NAME="$r"
+done
+echo "Repo:      $OWNER/$REPO (ID $REPO_ID)"
+echo "Role:      ${ROLE_NAME:-<none found>}"
 echo "State key: $STATE_KEY"
 ```
 
-**You should see:** the three lines print real values. `State key` should look like `master/<something>/state`.
+**You should see:** all three lines print real values. `Role` is the role whose trust policy names this repo's ID. `State key` should look like `master/<something>/state`.
 
-**If not:** an empty `State key` means `main.tf` has no `key` line in its backend block. Open it and find the key by hand, then `export STATE_KEY=<the value>`.
+**If not:** an empty `State key` means `main.tf` has no `key` line in its backend block. Open it and find the key by hand, then `export STATE_KEY=<the value>`. `Role: <none found>` means no role trusts this repo, for example because it was already deleted. In that case skip 7.3.
+
+**If the repo was renamed (Part 8).** Two things can differ from the repo name, and 7.1 handles both by looking them up instead of guessing:
+
+- **The role name.** The lookup matches on the repo **ID**, which never changes in a rename, so it finds the right role even if its name still has the old repo name. If you also see an extra `role-for-repo-<old name>` in the list from 7.5, it is left over from a rename (8.6 deletes it). Remove it in 7.3 by setting `ROLE_NAME` to that name and running 7.3 again.
+- **The state key.** A rename does not change the `key` in `main.tf`, so it can still contain the old repo name. Use the value printed here. Never build the key from `$REPO`.
 
 #### 7.2 Destroy what Terraform created
 
@@ -1490,12 +1499,12 @@ aws s3 cp "s3://$BUCKET/$STATE_KEY" - | python3 -c "import json,sys; print('reso
 
 #### 7.3 Delete the repo's IAM role
 
-Run this as **your own AWS user**, not from a workflow. The guardrail policy stops the pipeline role from changing pipeline roles, which is intended. First it detaches the role's policies, then it deletes the role.
+Run this as **your own AWS user**, not from a workflow. The guardrail policy stops the pipeline role from changing pipeline roles, which is intended. It uses `ROLE_NAME` from 7.1, so check the `Deleting role:` line names the role you expect before you continue. First it detaches the role's policies, then it deletes the role.
 
 **Run:**
 
 ```bash
-ROLE_NAME="role-for-repo-$REPO"
+echo "Deleting role: $ROLE_NAME"
 for arn in $(aws iam list-attached-role-policies --role-name "$ROLE_NAME" --query 'AttachedPolicies[].PolicyArn' --output text); do
   aws iam detach-role-policy --role-name "$ROLE_NAME" --policy-arn "$arn"
 done
@@ -1597,7 +1606,7 @@ ls ~/projects/TheoWAF/"$REPO" 2>&1 | head -1
 **Run:**
 
 ```bash
-aws iam get-role --role-name "role-for-repo-$REPO" 2>&1 | head -1
+aws iam get-role --role-name "$ROLE_NAME" 2>&1 | head -1
 aws s3 ls "s3://$BUCKET/$STATE_KEY" 2>&1 | head -1
 gh repo view "$OWNER/$REPO" 2>&1 | head -1
 aws ec2 describe-vpcs --region us-east-1 --filters Name=tag:Name,Values=tf-actions-vpc --query 'Vpcs[].VpcId' --output text
